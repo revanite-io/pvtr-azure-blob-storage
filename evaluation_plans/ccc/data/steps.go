@@ -2,6 +2,7 @@ package data
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"strings"
@@ -68,8 +69,12 @@ func ConfirmHttpRequestFails(payloadData any) (result gemara.Result, message str
 	return gemara.Failed, "HTTP requests are accepted (should be rejected)", confidence
 }
 
-// CheckTlsVersion verifies that the TLS version being used is TLS 1.2 or higher.
-// This ensures encryption meets minimum security standards.
+// tlsRootCAs is the set of root certificates the TLS steps trust. Nil means
+// the system roots; tests set it to trust a local server.
+var tlsRootCAs *x509.CertPool
+
+// CheckTlsVersion verifies that the endpoint negotiates TLS 1.3, as
+// CCC.Core.CN01.AR01 requires.
 func CheckTlsVersion(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
 	payload, message := reusable_steps.VerifyPayload(payloadData)
 	if message != "" {
@@ -87,6 +92,7 @@ func CheckTlsVersion(payloadData any) (result gemara.Result, message string, con
 				MinVersion:         tls.VersionTLS10, // Allow TLS 1.0+ to detect what version is actually used
 				MaxVersion:         tls.VersionTLS13,
 				InsecureSkipVerify: false,
+				RootCAs:            tlsRootCAs,
 			},
 		},
 	}
@@ -106,18 +112,18 @@ func CheckTlsVersion(payloadData any) (result gemara.Result, message string, con
 	case tls.VersionTLS13: // 0x0304
 		return gemara.Passed, "TLS 1.3 is being used", confidence
 	case tls.VersionTLS12: // 0x0303
-		return gemara.Passed, "TLS 1.2 is being used", confidence
+		return gemara.Failed, "TLS 1.2 is being used (TLS 1.3 or higher required)", confidence
 	case tls.VersionTLS11: // 0x0302
-		return gemara.Failed, "TLS 1.1 is being used (minimum TLS 1.2 required)", confidence
+		return gemara.Failed, "TLS 1.1 is being used (TLS 1.3 or higher required)", confidence
 	case tls.VersionTLS10: // 0x0301
-		return gemara.Failed, "TLS 1.0 is being used (minimum TLS 1.2 required)", confidence
+		return gemara.Failed, "TLS 1.0 is being used (TLS 1.3 or higher required)", confidence
 	default:
 		return gemara.Unknown, "Unknown TLS version detected", confidence
 	}
 }
 
-// ConfirmOutdatedProtocolRequestsFail verifies that requests using outdated TLS versions (1.0 or 1.1) are rejected.
-// This ensures insecure protocols are not supported.
+// ConfirmOutdatedProtocolRequestsFail verifies that requests using TLS versions
+// below 1.3 (1.0, 1.1 or 1.2) are rejected, as CCC.Core.CN01.AR01 requires.
 func ConfirmOutdatedProtocolRequestsFail(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
 	payload, message := reusable_steps.VerifyPayload(payloadData)
 	if message != "" {
@@ -136,6 +142,7 @@ func ConfirmOutdatedProtocolRequestsFail(payloadData any) (result gemara.Result,
 				MinVersion:         tls.VersionTLS10,
 				MaxVersion:         tls.VersionTLS10,
 				InsecureSkipVerify: false,
+				RootCAs:            tlsRootCAs,
 			},
 		},
 	}
@@ -154,6 +161,7 @@ func ConfirmOutdatedProtocolRequestsFail(payloadData any) (result gemara.Result,
 				MinVersion:         tls.VersionTLS11,
 				MaxVersion:         tls.VersionTLS11,
 				InsecureSkipVerify: false,
+				RootCAs:            tlsRootCAs,
 			},
 		},
 	}
@@ -164,8 +172,27 @@ func ConfirmOutdatedProtocolRequestsFail(payloadData any) (result gemara.Result,
 		return gemara.Failed, "TLS 1.1 requests are accepted (should be rejected)", confidence
 	}
 
-	// Both TLS 1.0 and 1.1 requests failed (expected)
-	return gemara.Passed, "TLS 1.0 and TLS 1.1 requests are rejected as expected", confidence
+	// Test TLS 1.2
+	tls12Client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				MaxVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: false,
+				RootCAs:            tlsRootCAs,
+			},
+		},
+	}
+
+	resp, err = tls12Client.Get(payload.StorageAccountURI)
+	if err == nil {
+		_ = resp.Body.Close()
+		return gemara.Failed, "TLS 1.2 requests are accepted (TLS 1.3 or higher required)", confidence
+	}
+
+	// TLS 1.0, 1.1 and 1.2 requests all failed (expected)
+	return gemara.Passed, "TLS 1.0, TLS 1.1 and TLS 1.2 requests are rejected as expected", confidence
 }
 
 // SftpSshV2Enforced checks whether the storage account exposes an SSH port at

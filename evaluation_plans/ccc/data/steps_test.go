@@ -1,6 +1,10 @@
 package data
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -2048,4 +2052,58 @@ func TestManualReviewSteps(t *testing.T) {
 			})
 		})
 	}
+}
+
+// tlsServer starts a local HTTPS server limited to the given TLS versions and
+// makes the TLS steps trust it for the rest of the test.
+func tlsServer(t *testing.T, minVersion, maxVersion uint16) d.Payload {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.TLS = &tls.Config{MinVersion: minVersion, MaxVersion: maxVersion}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	tlsRootCAs = pool
+	t.Cleanup(func() { tlsRootCAs = nil })
+
+	return d.Payload{StorageAccountURI: srv.URL}
+}
+
+// TestTlsStepsRequireTls13 checks CCC.Core.CN01.AR01's TLS steps against real
+// handshakes: an endpoint that accepts TLS 1.2 must not pass.
+func TestTlsStepsRequireTls13(t *testing.T) {
+	steps := map[string]gemara.AssessmentStep{
+		"CheckTlsVersion":                     CheckTlsVersion,
+		"ConfirmOutdatedProtocolRequestsFail": ConfirmOutdatedProtocolRequestsFail,
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			t.Run("TLS 1.3 only returns Passed", func(t *testing.T) {
+				result, message, _ := step(tlsServer(t, tls.VersionTLS13, tls.VersionTLS13))
+				if result != gemara.Passed {
+					t.Errorf("got %v (%s), want Passed", result, message)
+				}
+			})
+			t.Run("TLS 1.2 at most returns Failed", func(t *testing.T) {
+				result, message, _ := step(tlsServer(t, tls.VersionTLS12, tls.VersionTLS12))
+				if result != gemara.Failed {
+					t.Errorf("got %v (%s), want Failed", result, message)
+				}
+			})
+		})
+	}
+
+	// An endpoint offering both negotiates TLS 1.3, so only the handshake
+	// limited to TLS 1.2 shows that it still accepts 1.2.
+	t.Run("TLS 1.2 and 1.3", func(t *testing.T) {
+		payload := tlsServer(t, tls.VersionTLS12, tls.VersionTLS13)
+		if result, message, _ := CheckTlsVersion(payload); result != gemara.Passed {
+			t.Errorf("CheckTlsVersion: got %v (%s), want Passed", result, message)
+		}
+		if result, message, _ := ConfirmOutdatedProtocolRequestsFail(payload); result != gemara.Failed {
+			t.Errorf("ConfirmOutdatedProtocolRequestsFail: got %v (%s), want Failed", result, message)
+		}
+	})
 }
