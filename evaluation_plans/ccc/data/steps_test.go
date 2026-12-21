@@ -536,20 +536,31 @@ func TestImmutabilityPolicyLocked(t *testing.T) {
 			wantResult: gemara.Unknown,
 		},
 		{
-			name: "nil ImmutabilityPolicy returns Unknown",
+			name: "immutability off with no policy returns Failed",
+			payload: d.Payload{
+				StorageAccount: &d.StorageAccountData{
+					ImmutableStorageWithVersioning: &d.ImmutabilityData{
+						Enabled: ptr(false),
+					},
+				},
+			},
+			wantResult: gemara.Failed,
+		},
+		{
+			name: "nil ImmutabilityPolicy returns Failed",
 			payload: d.Payload{
 				StorageAccount: &d.StorageAccountData{
 					ImmutableStorageWithVersioning: &d.ImmutabilityData{},
 				},
 			},
-			wantResult: gemara.Unknown,
+			wantResult: gemara.Failed,
 		},
 		{
-			name: "nil ImmutableStorageWithVersioning returns Unknown",
+			name: "nil ImmutableStorageWithVersioning returns Failed",
 			payload: d.Payload{
 				StorageAccount: &d.StorageAccountData{},
 			},
-			wantResult: gemara.Unknown,
+			wantResult: gemara.Failed,
 		},
 		{
 			name:       "nil StorageAccount returns Unknown",

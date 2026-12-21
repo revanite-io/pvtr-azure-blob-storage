@@ -362,12 +362,11 @@ func ImmutabilityPolicyLocked(payloadData any) (result gemara.Result, message st
 		return gemara.Unknown, "Storage account data not available", confidence
 	}
 
-	if payload.StorageAccount.ImmutableStorageWithVersioning == nil {
-		return gemara.Unknown, "Immutability configuration not available", confidence
-	}
-
-	if payload.StorageAccount.ImmutableStorageWithVersioning.ImmutabilityPolicy == nil {
-		return gemara.Unknown, "Immutability policy not available", confidence
+	// The loader sets these only when Azure returns them, so nil means the
+	// account has no immutability policy, and nothing can be locked.
+	if payload.StorageAccount.ImmutableStorageWithVersioning == nil ||
+		payload.StorageAccount.ImmutableStorageWithVersioning.ImmutabilityPolicy == nil {
+		return gemara.Failed, "No immutability policy is set, so nothing prevents changes to the retention policy", confidence
 	}
 
 	if payload.StorageAccount.ImmutableStorageWithVersioning.ImmutabilityPolicy.State == nil {
