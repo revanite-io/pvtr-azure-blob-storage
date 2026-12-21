@@ -53,7 +53,7 @@ services:
   myService1:
     plugin: pvtr-azure-blob-storage
     policy:
-      catalogs: ["CCC.ObjStor"]
+      catalogs: ["CCC.ObjStor.Controls"]
     vars:
       storageaccountresourceid: /subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<account-name>
 ```
@@ -91,9 +91,9 @@ make build
 
 ## Controls Evaluated
 
-The plugin evaluates controls from two CCC catalogs:
+The plugin evaluates the CCC Object Storage catalog, v2026.11, and the CCC Core controls it imports. Both catalogs are embedded in the plugin. Requirements the collected data does not show report Needs Review, with what to confirm.
 
-### CCC.ObjStor (Object Storage)
+### CCC.ObjStor.Controls (Object Storage)
 
 | Control | Description |
 |---------|-------------|
@@ -103,8 +103,16 @@ The plugin evaluates controls from two CCC catalogs:
 | CN04 | Default retention policies |
 | CN05 | Object versioning |
 | CN07 | MFA deletion protection |
+| CN08 | Constraints on SAS generation |
+| CN09 | Public access blocked |
+| CN10 | Access tier transitions |
+| CN11 | Noncurrent version expiry |
+| CN12 | CORS origins |
+| CN13 | Retention lock period |
+| CN14 | Access to organization-owned accounts only |
+| CN15 | Listing needs authorization |
 
-### CCC.Core
+### CCC.Core.Controls (imported)
 
 | Control | Description |
 |---------|-------------|
@@ -115,9 +123,12 @@ The plugin evaluates controls from two CCC catalogs:
 | CN05 | Network access restricted |
 | CN06 | Deployment restricted to regions |
 | CN07 | Defender alerts enabled |
+| CN08 | Data replicated |
 | CN09 | Log access controlled |
 | CN10 | Replication to untrusted prevented |
-| CN11 | Customer-managed keys used |
+| CN11 | Encryption key protection |
+| CN14 | Recent backups |
+| CN16 | Alerts on protective configuration changes |
 
 ## Development
 

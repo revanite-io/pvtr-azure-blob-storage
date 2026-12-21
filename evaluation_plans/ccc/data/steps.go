@@ -2,6 +2,7 @@ package data
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -821,3 +822,283 @@ func ReplicationToUntrustedPrevented(payloadData any) (result gemara.Result, mes
 	return gemara.NeedsReview, "No automated check inspects object replication policies; Azure is expected to block replication outside the Storage Account's network access, but verify replication targets manually", confidence
 }
 
+// manualReview reports NeedsReview with message for a requirement that the
+// collected data does not show, after checking the payload type.
+func manualReview(payloadData any, message string) (gemara.Result, string, gemara.ConfidenceLevel) {
+	if _, msg := reusable_steps.VerifyPayload(payloadData); msg != "" {
+		return gemara.Unknown, msg, gemara.Undetermined
+	}
+	return gemara.NeedsReview, message, gemara.Undetermined
+}
+
+// PublicBlobAccessDisallowed verifies that the account blocks anonymous
+// public access to its containers and blobs. While AllowBlobPublicAccess is
+// false, no container can be made public.
+func PublicBlobAccessDisallowed(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.StorageAccount == nil {
+		return gemara.Unknown, "Storage account data not available", confidence
+	}
+
+	if payload.StorageAccount.AllowBlobPublicAccess == nil {
+		return gemara.Unknown, "AllowBlobPublicAccess property not available", confidence
+	}
+
+	if *payload.StorageAccount.AllowBlobPublicAccess {
+		return gemara.Failed, "Public blob access is allowed on the storage account, so a container can be made readable without a credential", confidence
+	}
+
+	return gemara.Passed, "Public blob access is disallowed on the storage account, so no container or blob can be made public", gemara.High
+}
+
+// CustomerManagedKeyUsed verifies that the account encrypts data with a
+// customer-managed key from Key Vault.
+func CustomerManagedKeyUsed(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.StorageAccount == nil || payload.StorageAccount.Encryption == nil || payload.StorageAccount.Encryption.KeySource == nil {
+		return gemara.Unknown, "Encryption key source not available", confidence
+	}
+
+	if *payload.StorageAccount.Encryption.KeySource != "Microsoft.Keyvault" {
+		return gemara.Failed, "Storage account encrypts data with Microsoft-managed keys, not a customer-managed key", gemara.High
+	}
+
+	return gemara.Passed, "Storage account encrypts data with a customer-managed key from Key Vault", gemara.High
+}
+
+// ReplicationStatusReported verifies that Azure reports the state of the
+// account's replication to its second location.
+func ReplicationStatusReported(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.StorageAccount == nil || payload.StorageAccount.SKU == nil || payload.StorageAccount.SKU.Name == nil {
+		return gemara.Unknown, "Storage account SKU not available", confidence
+	}
+
+	sku := *payload.StorageAccount.SKU.Name
+	switch {
+	case strings.Contains(sku, "GRS") || strings.Contains(sku, "GZRS"):
+		stats := payload.StorageAccount.GeoReplicationStats
+		if stats == nil || stats.LastSyncTime == nil {
+			return gemara.NeedsReview, "Storage account is geo-replicated, but Azure returned no geo-replication status; confirm the secondary region and its last sync time in the Azure portal", confidence
+		}
+		return gemara.Passed, "Storage account is geo-replicated, and Azure reports the last sync time to the secondary region: " + stats.LastSyncTime.UTC().Format(time.RFC3339), gemara.Medium
+	case strings.Contains(sku, "ZRS"):
+		return gemara.NeedsReview, "Storage account replicates across availability zones in one region, and Azure reports no sync status between zones; confirm this meets the requirement", confidence
+	case strings.Contains(sku, "LRS"):
+		return gemara.NotApplicable, "Storage account keeps all copies in one data center (LRS), so no data is replicated to a second location", gemara.High
+	}
+
+	return gemara.Unknown, "Storage account replication type is not recognized: " + sku, confidence
+}
+
+// SasCreationAuditable checks whether each shared access signature (SAS)
+// issued for the account can be logged. A SAS signed with an account key is
+// computed without calling Azure, so its creation is never recorded.
+func SasCreationAuditable(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.StorageAccount == nil || payload.StorageAccount.AllowSharedKeyAccess == nil {
+		return gemara.Unknown, "AllowSharedKeyAccess property not available", confidence
+	}
+
+	if *payload.StorageAccount.AllowSharedKeyAccess {
+		return gemara.Failed, "Shared key access is enabled, so anyone with an account key can sign a SAS without calling Azure, and nothing logs its creation", confidence
+	}
+
+	return gemara.NeedsReview, "Shared key access is disabled, so only user delegation SAS tokens work; confirm that each one issued is logged with the issuing identity, target, permissions, and expiry", confidence
+}
+
+// SasGenerationRestricted checks whether creating a shared access signature
+// (SAS) needs its own permission. Anyone with an account key can sign a SAS
+// for any blob in the account.
+func SasGenerationRestricted(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.StorageAccount == nil || payload.StorageAccount.AllowSharedKeyAccess == nil {
+		return gemara.Unknown, "AllowSharedKeyAccess property not available", confidence
+	}
+
+	if *payload.StorageAccount.AllowSharedKeyAccess {
+		return gemara.Failed, "Shared key access is enabled, so anyone with an account key can sign a SAS for any blob in the account", confidence
+	}
+
+	return gemara.NeedsReview, "Shared key access is disabled, so a SAS needs a user delegation key; confirm the permission to request one is granted separately from access to the blobs", confidence
+}
+
+// NoncurrentVersionExpiryReview checks whether the account keeps noncurrent
+// blob versions at all. The plugin does not read lifecycle rules, so with
+// versioning on their expiry must be confirmed manually.
+func NoncurrentVersionExpiryReview(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.BlobService == nil || payload.BlobService.IsVersioningEnabled == nil {
+		return gemara.Unknown, "Versioning enabled property not available", confidence
+	}
+
+	if !*payload.BlobService.IsVersioningEnabled {
+		return gemara.NotApplicable, "Versioning is not enabled, so no blob version becomes noncurrent", gemara.High
+	}
+
+	return gemara.NeedsReview, "Versioning is enabled, but the plugin does not read lifecycle management rules; confirm a rule deletes noncurrent versions once your retention period ends", confidence
+}
+
+// RetentionLockPeriodReview reports the account's immutability period so it
+// can be compared with the organization's maximum, which the plugin does not
+// know. Container and blob policies are not read.
+func RetentionLockPeriodReview(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	payload, message := reusable_steps.VerifyPayload(payloadData)
+	if message != "" {
+		return gemara.Unknown, message, confidence
+	}
+
+	if payload.StorageAccount == nil {
+		return gemara.Unknown, "Storage account data not available", confidence
+	}
+
+	imm := payload.StorageAccount.ImmutableStorageWithVersioning
+	if imm != nil && imm.ImmutabilityPolicy != nil && imm.ImmutabilityPolicy.State != nil &&
+		*imm.ImmutabilityPolicy.State == "Locked" && imm.ImmutabilityPolicy.ImmutabilityPeriodSinceCreationInDays != nil {
+		return gemara.NeedsReview, fmt.Sprintf("The account-level immutability policy is locked with a retention period of %d days; confirm this does not exceed your maximum, and check locked container and blob policies too", *imm.ImmutabilityPolicy.ImmutabilityPeriodSinceCreationInDays), confidence
+	}
+
+	return gemara.NeedsReview, "No locked account-level immutability policy was found, and the plugin does not read container or blob policies; confirm no locked policy exceeds your maximum retention period", confidence
+}
+
+// IanaPortAssignmentsReview covers which ports the account exposes, which
+// the plugin does not probe.
+func IanaPortAssignmentsReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not probe which ports the account's endpoints expose; confirm each open port runs only the protocol IANA assigns to it, such as HTTPS on 443 and SSH on 22 when SFTP is enabled")
+}
+
+// MutualTlsReview covers client certificate authentication, which the
+// account exposes no setting for.
+func MutualTlsReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The storage account has no setting the plugin can read that requires client certificates; confirm how mutual TLS is enforced for connections to the account")
+}
+
+// MfaForPortalReview covers multi-factor authentication for people using the
+// Azure portal, which Microsoft Entra ID Conditional Access enforces.
+func MfaForPortalReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "Multi-factor authentication for the Azure portal is set by Microsoft Entra ID Conditional Access, which the plugin does not read; confirm a policy requires it for everyone who can view or manage this account")
+}
+
+// ApiCredentialReview covers credentials for requests to change the account.
+func ApiCredentialReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not test requests to the account's APIs; confirm that every request to change the account or its data needs a credential, such as a Microsoft Entra token, an account key, or a SAS")
+}
+
+// ControlPlaneChangesLogged covers logging of management changes, which
+// Azure Resource Manager writes to the Activity Log.
+func ControlPlaneChangesLogged(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "Changes made through Azure Resource Manager go to the Activity Log, which the plugin does not read; confirm the Activity Log for this account is kept or exported for as long as you need it")
+}
+
+// CrossTenantAccessReview covers access from other Microsoft Entra tenants.
+func CrossTenantAccessReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read guest users, Azure Lighthouse delegations, or other cross-tenant access; confirm no identity from another tenant can manage this account unless it is on an approved list")
+}
+
+// ExistenceHiddenReview covers what the account's endpoint returns to
+// callers outside the trust perimeter, which the plugin does not test.
+func ExistenceHiddenReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not test what the account's endpoint returns to callers outside the trust perimeter; confirm they get no response that shows the account exists")
+}
+
+// ManagementPlaneOriginReview covers where management requests may come
+// from. The account's network rules do not apply to Azure Resource Manager.
+func ManagementPlaneOriginReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The account's network rules do not apply to changes made through Azure Resource Manager; confirm Conditional Access or Private Link limits management requests to the trust perimeter")
+}
+
+// LogSettingChangeReview covers whether the account's logs can be turned off
+// or sent elsewhere while the account keeps running.
+func LogSettingChangeReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "Anyone allowed to change the account's diagnostic settings can turn off or redirect its logs while it keeps running; confirm an Azure Policy or similar control prevents this")
+}
+
+// ChangeAlertsReview covers alerts on changes to logging and other
+// protective settings, which the plugin does not read.
+func ChangeAlertsReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read Activity Log alert rules; confirm an alert notifies a monitored channel, with the identity, time, and change, when logging, backup, encryption, deletion protection, public access, or network rules are weakened")
+}
+
+// KeyAlgorithmReview covers the algorithm and size of the account's
+// encryption keys, which the plugin does not read.
+func KeyAlgorithmReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read the type or size of the account's encryption keys; confirm they use current industry-standard algorithms")
+}
+
+// KeyRotationReview covers rotation of the account's encryption keys, which
+// the plugin does not read.
+func KeyRotationReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read when the account's encryption keys were last rotated; confirm they rotate within the period your TLP level requires: 365 days for clear and green, 180 for amber, 90 for red")
+}
+
+// KeyAccessReview covers who can use the account's encryption keys.
+func KeyAccessReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read Key Vault access policies or role assignments; confirm only approved people and services can use the account's encryption keys")
+}
+
+// BackupImmutabilityReview covers protection of the account's backups, which
+// the plugin does not read.
+func BackupImmutabilityReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read Azure Backup or other backups of this account; confirm backups cannot be changed or deleted for 30 days after they are made")
+}
+
+// RecentBackupReview covers the age of the account's latest backup, which
+// the plugin does not read.
+func RecentBackupReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read Azure Backup or other backups of this account; confirm the latest backup is within 30 days, or 14 days for TLP red")
+}
+
+// SasTokenLimitsReview covers the expiry, scope, and permissions of shared
+// access signatures (SAS), which each token sets for itself.
+func SasTokenLimitsReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "Each SAS sets its own expiry, scope, and permissions, and the plugin does not read how they are issued; confirm each SAS has a bounded expiry, covers one blob, and grants one operation")
+}
+
+// PublicAccessSettingChangeReview covers who can turn public blob access
+// back on, which depends on role assignments and policies the plugin does
+// not read.
+func PublicAccessSettingChangeReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "Anyone allowed to change the account's settings can allow public blob access again; confirm only privileged identities can, and that an Azure Policy denies it for accounts holding TLP amber or red data")
+}
+
+// AccessTierTransitionReview covers changes of a blob's access tier, which
+// the plugin does not read.
+func AccessTierTransitionReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read lifecycle management rules or access tier changes; confirm tier changes go only to approved tiers, need approval when they lower durability, and are logged")
+}
+
+// CorsOriginsReview covers the blob service's CORS rules, which the plugin
+// does not read.
+func CorsOriginsReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read the blob service's CORS rules; confirm no rule allows the wildcard origin and every allowed origin is on your allowlist")
+}
+
+// CrossAccountAccessReview covers requests from inside the trust perimeter
+// to storage accounts the organization does not own.
+func CrossAccountAccessReview(payloadData any) (gemara.Result, string, gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The plugin does not read service endpoint policies or other controls on outbound storage requests; confirm requests from inside the trust perimeter can reach only storage accounts your organization owns")
+}

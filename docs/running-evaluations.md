@@ -98,7 +98,7 @@ services:
   myService1:
     plugin: pvtr-azure-blob-storage
     policy:
-      catalogs: ["CCC.ObjStor"]
+      catalogs: ["CCC.ObjStor.Controls"]
       applicability:
         - tlp-amber
         - tlp-red
