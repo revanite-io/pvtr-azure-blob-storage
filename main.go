@@ -45,7 +45,7 @@ func main() {
 		License:       "Apache-2.0", // SPDX expression; required to publish
 		// The vendored CCC catalog's metadata.author.id is "FINOS-CCC", which
 		// doesn't match the lowercase grc.store namespace slug that owns it.
-		CatalogNamespaces: map[string]string{"CCC.ObjStor": "finos-ccc"},
+		CatalogNamespaces: map[string]string{"CCC.ObjStor.Controls": "finos-ccc"},
 	}
 	orchestrator.AddLoader(data.Loader)
 
@@ -56,7 +56,7 @@ func main() {
 	}
 
 	orchestrator.AddRequiredVars(RequiredVars)
-	err = orchestrator.AddEvaluationSuite("CCC.ObjStor", nil, evaluation_plans.CCC)
+	err = orchestrator.AddEvaluationSuite("CCC.ObjStor.Controls", nil, evaluation_plans.CCC)
 	if err != nil {
 		fmt.Printf("Error adding evaluation suite: %v\n", err)
 		os.Exit(1)

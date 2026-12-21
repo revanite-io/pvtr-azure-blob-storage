@@ -1,7 +1,13 @@
 package data
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gemaraproj/go-gemara"
 
@@ -1903,4 +1909,201 @@ func TestPreventUntrustedKmsKeysDelegates(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stepCase is one payload and the result a step should give for it.
+type stepCase struct {
+	name       string
+	payload    any
+	wantResult gemara.Result
+}
+
+func runStepCases(t *testing.T, step gemara.AssessmentStep, cases []stepCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			result, message, _ := step(tt.payload)
+			if result != tt.wantResult {
+				t.Errorf("got %v (%s), want %v", result, message, tt.wantResult)
+			}
+		})
+	}
+}
+
+func TestPublicBlobAccessDisallowed(t *testing.T) {
+	runStepCases(t, PublicBlobAccessDisallowed, []stepCase{
+		{"public access disallowed returns Passed", d.Payload{StorageAccount: &d.StorageAccountData{AllowBlobPublicAccess: ptr(false)}}, gemara.Passed},
+		{"public access allowed returns Failed", d.Payload{StorageAccount: &d.StorageAccountData{AllowBlobPublicAccess: ptr(true)}}, gemara.Failed},
+		{"nil AllowBlobPublicAccess returns Unknown", d.Payload{StorageAccount: &d.StorageAccountData{}}, gemara.Unknown},
+		{"nil StorageAccount returns Unknown", d.Payload{}, gemara.Unknown},
+		{"wrong type returns Unknown", "not a payload", gemara.Unknown},
+	})
+}
+
+func TestCustomerManagedKeyUsed(t *testing.T) {
+	withKeySource := func(source string) d.Payload {
+		return d.Payload{StorageAccount: &d.StorageAccountData{Encryption: &d.EncryptionData{KeySource: ptr(source)}}}
+	}
+	runStepCases(t, CustomerManagedKeyUsed, []stepCase{
+		{"Key Vault key returns Passed", withKeySource("Microsoft.Keyvault"), gemara.Passed},
+		{"Microsoft-managed key returns Failed", withKeySource("Microsoft.Storage"), gemara.Failed},
+		{"nil KeySource returns Unknown", d.Payload{StorageAccount: &d.StorageAccountData{Encryption: &d.EncryptionData{}}}, gemara.Unknown},
+		{"nil Encryption returns Unknown", d.Payload{StorageAccount: &d.StorageAccountData{}}, gemara.Unknown},
+		{"nil StorageAccount returns Unknown", d.Payload{}, gemara.Unknown},
+		{"wrong type returns Unknown", 42, gemara.Unknown},
+	})
+}
+
+func TestReplicationStatusReported(t *testing.T) {
+	synced := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	withSKU := func(sku string, stats *d.GeoReplicationStats) d.Payload {
+		return d.Payload{StorageAccount: &d.StorageAccountData{SKU: &d.SKUData{Name: ptr(sku)}, GeoReplicationStats: stats}}
+	}
+	runStepCases(t, ReplicationStatusReported, []stepCase{
+		{"GRS with last sync time returns Passed", withSKU("Standard_RAGRS", &d.GeoReplicationStats{LastSyncTime: &synced}), gemara.Passed},
+		{"GZRS with last sync time returns Passed", withSKU("Standard_GZRS", &d.GeoReplicationStats{LastSyncTime: &synced}), gemara.Passed},
+		{"GRS without stats returns NeedsReview", withSKU("Standard_GRS", nil), gemara.NeedsReview},
+		{"GRS without last sync time returns NeedsReview", withSKU("Standard_GRS", &d.GeoReplicationStats{}), gemara.NeedsReview},
+		{"ZRS returns NeedsReview", withSKU("Standard_ZRS", nil), gemara.NeedsReview},
+		{"LRS returns NotApplicable", withSKU("Standard_LRS", nil), gemara.NotApplicable},
+		{"unrecognized SKU returns Unknown", withSKU("Standard_XYZ", nil), gemara.Unknown},
+		{"nil SKU returns Unknown", d.Payload{StorageAccount: &d.StorageAccountData{}}, gemara.Unknown},
+		{"nil StorageAccount returns Unknown", d.Payload{}, gemara.Unknown},
+		{"wrong type returns Unknown", "not a payload", gemara.Unknown},
+	})
+}
+
+func TestSasSteps(t *testing.T) {
+	for name, step := range map[string]gemara.AssessmentStep{
+		"SasCreationAuditable":    SasCreationAuditable,
+		"SasGenerationRestricted": SasGenerationRestricted,
+	} {
+		t.Run(name, func(t *testing.T) {
+			runStepCases(t, step, []stepCase{
+				{"shared key enabled returns Failed", d.Payload{StorageAccount: &d.StorageAccountData{AllowSharedKeyAccess: ptr(true)}}, gemara.Failed},
+				{"shared key disabled returns NeedsReview", d.Payload{StorageAccount: &d.StorageAccountData{AllowSharedKeyAccess: ptr(false)}}, gemara.NeedsReview},
+				{"nil AllowSharedKeyAccess returns Unknown", d.Payload{StorageAccount: &d.StorageAccountData{}}, gemara.Unknown},
+				{"nil StorageAccount returns Unknown", d.Payload{}, gemara.Unknown},
+				{"wrong type returns Unknown", 42, gemara.Unknown},
+			})
+		})
+	}
+}
+
+func TestNoncurrentVersionExpiryReview(t *testing.T) {
+	runStepCases(t, NoncurrentVersionExpiryReview, []stepCase{
+		{"versioning on returns NeedsReview", d.Payload{BlobService: &d.BlobServiceData{IsVersioningEnabled: ptr(true)}}, gemara.NeedsReview},
+		{"versioning off returns NotApplicable", d.Payload{BlobService: &d.BlobServiceData{IsVersioningEnabled: ptr(false)}}, gemara.NotApplicable},
+		{"nil IsVersioningEnabled returns Unknown", d.Payload{BlobService: &d.BlobServiceData{}}, gemara.Unknown},
+		{"nil BlobService returns Unknown", d.Payload{}, gemara.Unknown},
+		{"wrong type returns Unknown", "not a payload", gemara.Unknown},
+	})
+}
+
+func TestRetentionLockPeriodReview(t *testing.T) {
+	withPolicy := func(state string, days *int32) d.Payload {
+		return d.Payload{StorageAccount: &d.StorageAccountData{ImmutableStorageWithVersioning: &d.ImmutabilityData{
+			Enabled:            ptr(true),
+			ImmutabilityPolicy: &d.ImmutabilityPolicy{State: ptr(state), ImmutabilityPeriodSinceCreationInDays: days},
+		}}}
+	}
+	result, message, _ := RetentionLockPeriodReview(withPolicy("Locked", ptr(int32(365))))
+	if result != gemara.NeedsReview || !strings.Contains(message, "365 days") {
+		t.Errorf("locked policy: got %v (%s), want NeedsReview naming 365 days", result, message)
+	}
+	runStepCases(t, RetentionLockPeriodReview, []stepCase{
+		{"unlocked policy returns NeedsReview", withPolicy("Unlocked", ptr(int32(30))), gemara.NeedsReview},
+		{"no immutability returns NeedsReview", d.Payload{StorageAccount: &d.StorageAccountData{}}, gemara.NeedsReview},
+		{"nil StorageAccount returns Unknown", d.Payload{}, gemara.Unknown},
+		{"wrong type returns Unknown", 42, gemara.Unknown},
+	})
+}
+
+// TestManualReviewSteps covers the steps for requirements the collected
+// data does not show: each asks for review, unless the payload is malformed.
+func TestManualReviewSteps(t *testing.T) {
+	steps := map[string]gemara.AssessmentStep{
+		"IanaPortAssignmentsReview":       IanaPortAssignmentsReview,
+		"MutualTlsReview":                 MutualTlsReview,
+		"MfaForPortalReview":              MfaForPortalReview,
+		"ApiCredentialReview":             ApiCredentialReview,
+		"ControlPlaneChangesLogged":       ControlPlaneChangesLogged,
+		"CrossTenantAccessReview":         CrossTenantAccessReview,
+		"ExistenceHiddenReview":           ExistenceHiddenReview,
+		"ManagementPlaneOriginReview":     ManagementPlaneOriginReview,
+		"LogSettingChangeReview":          LogSettingChangeReview,
+		"ChangeAlertsReview":              ChangeAlertsReview,
+		"KeyAlgorithmReview":              KeyAlgorithmReview,
+		"KeyRotationReview":               KeyRotationReview,
+		"KeyAccessReview":                 KeyAccessReview,
+		"BackupImmutabilityReview":        BackupImmutabilityReview,
+		"RecentBackupReview":              RecentBackupReview,
+		"SasTokenLimitsReview":            SasTokenLimitsReview,
+		"PublicAccessSettingChangeReview": PublicAccessSettingChangeReview,
+		"AccessTierTransitionReview":      AccessTierTransitionReview,
+		"CorsOriginsReview":               CorsOriginsReview,
+		"CrossAccountAccessReview":        CrossAccountAccessReview,
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			runStepCases(t, step, []stepCase{
+				{"payload returns NeedsReview", d.Payload{}, gemara.NeedsReview},
+				{"wrong type returns Unknown", "not a payload", gemara.Unknown},
+			})
+		})
+	}
+}
+
+// tlsServer starts a local HTTPS server limited to the given TLS versions and
+// makes the TLS steps trust it for the rest of the test.
+func tlsServer(t *testing.T, minVersion, maxVersion uint16) d.Payload {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	srv.TLS = &tls.Config{MinVersion: minVersion, MaxVersion: maxVersion}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	tlsRootCAs = pool
+	t.Cleanup(func() { tlsRootCAs = nil })
+
+	return d.Payload{StorageAccountURI: srv.URL}
+}
+
+// TestTlsStepsRequireTls13 checks CCC.Core.CN01.AR01's TLS steps against real
+// handshakes: an endpoint that accepts TLS 1.2 must not pass.
+func TestTlsStepsRequireTls13(t *testing.T) {
+	steps := map[string]gemara.AssessmentStep{
+		"CheckTlsVersion":                     CheckTlsVersion,
+		"ConfirmOutdatedProtocolRequestsFail": ConfirmOutdatedProtocolRequestsFail,
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			t.Run("TLS 1.3 only returns Passed", func(t *testing.T) {
+				result, message, _ := step(tlsServer(t, tls.VersionTLS13, tls.VersionTLS13))
+				if result != gemara.Passed {
+					t.Errorf("got %v (%s), want Passed", result, message)
+				}
+			})
+			t.Run("TLS 1.2 at most returns Failed", func(t *testing.T) {
+				result, message, _ := step(tlsServer(t, tls.VersionTLS12, tls.VersionTLS12))
+				if result != gemara.Failed {
+					t.Errorf("got %v (%s), want Failed", result, message)
+				}
+			})
+		})
+	}
+
+	// An endpoint offering both negotiates TLS 1.3, so only the handshake
+	// limited to TLS 1.2 shows that it still accepts 1.2.
+	t.Run("TLS 1.2 and 1.3", func(t *testing.T) {
+		payload := tlsServer(t, tls.VersionTLS12, tls.VersionTLS13)
+		if result, message, _ := CheckTlsVersion(payload); result != gemara.Passed {
+			t.Errorf("CheckTlsVersion: got %v (%s), want Passed", result, message)
+		}
+		if result, message, _ := ConfirmOutdatedProtocolRequestsFail(payload); result != gemara.Failed {
+			t.Errorf("ConfirmOutdatedProtocolRequestsFail: got %v (%s), want Failed", result, message)
+		}
+	})
 }
