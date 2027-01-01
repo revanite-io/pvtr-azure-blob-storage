@@ -100,7 +100,7 @@ make build
 See [Running Evaluations](docs/running-evaluations.md) for a full walkthrough, what the results mean, and the requirements you have to check by hand.
 
 > [!NOTE]
-> Releases up to v0.6.0 name the catalog `CCC.ObjStor`. Later versions name it `CCC.ObjStor.Controls`. If a run stops with `no requested catalogs matched available suites`, see [Troubleshooting](docs/running-evaluations.md#no-requested-catalogs-matched).
+> Releases up to v0.6.0 name the catalog `CCC.ObjStor`. Later versions name it `CCC.ObjStor.Controls`, as in the examples here. To run v0.6.0 or older, set `catalogs: ["CCC.ObjStor"]`. If a run stops with `no requested catalogs matched available suites`, see [Troubleshooting](docs/running-evaluations.md#no-requested-catalogs-matched).
 
 ### Live connection checks
 

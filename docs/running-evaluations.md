@@ -222,7 +222,12 @@ no requested catalogs matched available suites. requested=[CCC.ObjStor] availabl
 
 The catalog was renamed after v0.6.0. Change `catalogs: ["CCC.ObjStor"]` to `catalogs: ["CCC.ObjStor.Controls"]` in your config.
 
-The new catalog also has more requirements: 35 for object storage instead of 17, and 42 Core requirements that were not evaluated before. Expect results you have not seen in earlier runs. If the message shows the two names the other way round, your config is newer than the plugin you installed.
+The new catalog also has more requirements: 35 for object storage instead of 17, and 42 Core requirements that were not evaluated before. Expect results you have not seen in earlier runs.
+
+If the message shows the two names the other way round, the plugin you installed is v0.6.0 or older. Do one of these:
+
+- Set `catalogs: ["CCC.ObjStor"]` to run the version you have.
+- Build the plugin from `main`, install it with `pvtr install --local ./pvtr-azure-blob-storage`, and set `plugin: local/pvtr-azure-blob-storage`.
 
 ### Requested plugin that is not installed
 
