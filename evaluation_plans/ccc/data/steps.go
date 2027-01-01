@@ -362,20 +362,25 @@ func ImmutabilityPolicyLocked(payloadData any) (result gemara.Result, message st
 		return gemara.Unknown, "Storage account data not available", confidence
 	}
 
-	if payload.StorageAccount.ImmutableStorageWithVersioning == nil {
-		return gemara.Unknown, "Immutability configuration not available", confidence
+	// Azure omits the immutability block, or reports it disabled, when the
+	// account has no immutability policy, so there is nothing to lock.
+	imm := payload.StorageAccount.ImmutableStorageWithVersioning
+	if imm == nil || (imm.ImmutabilityPolicy == nil && imm.Enabled != nil && !*imm.Enabled) {
+		return gemara.Failed, "No immutability policy is set, so nothing prevents changes to the retention policy", confidence
 	}
 
-	if payload.StorageAccount.ImmutableStorageWithVersioning.ImmutabilityPolicy == nil {
-		return gemara.Unknown, "Immutability policy not available", confidence
+	// Otherwise containers and blob versions can hold their own policies
+	// without an account default. The loader does not read those.
+	if imm.ImmutabilityPolicy == nil {
+		return gemara.Unknown, "The account has no default immutability policy, and policies on containers and blob versions are not checked", confidence
 	}
 
-	if payload.StorageAccount.ImmutableStorageWithVersioning.ImmutabilityPolicy.State == nil {
+	if imm.ImmutabilityPolicy.State == nil {
 		return gemara.Unknown, "Immutability policy state not available", confidence
 	}
 
 	// Check if policy state is "Locked" (Azure uses "Locked" for locked policies)
-	if *payload.StorageAccount.ImmutableStorageWithVersioning.ImmutabilityPolicy.State != "Locked" {
+	if *imm.ImmutabilityPolicy.State != "Locked" {
 		return gemara.Failed, "Immutability policy is not locked", confidence
 	}
 
