@@ -12,8 +12,8 @@ Thank you for your interest in contributing to the Privateer Azure Blob Storage 
 
 ### Prerequisites
 
-- **Go 1.26.2 or later** (version specified in `go.mod`)
-- **golangci-lint** for linting (`go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest`)
+- **Go 1.27.5 or later** (version specified in `go.mod`)
+- **golangci-lint** for linting (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`)
 - **An Azure subscription** (only needed if you're testing against real infrastructure)
 - **Terraform 1.5+** (only needed if you're modifying the test environment in `iac/`)
 
@@ -99,6 +99,25 @@ The function should:
 2. Check that required data fields are present (return `gemara.Unknown` if not)
 3. Evaluate the control and return the appropriate result
 
+### Choosing a Result
+
+| Return | When |
+|--------|------|
+| `Passed` or `Failed` | The collected data decides the requirement |
+| `NeedsReview` | The plugin does not collect the setting that would decide it, or the data only answers part of it. Say in the message what to confirm |
+| `NotApplicable` | The data shows that the requirement does not apply, for example SSH when SFTP is off |
+| `Unknown` | The loader collects the data, but it is missing from this payload |
+
+A setting the plugin never collects is `NeedsReview`, not `Unknown`. Use the `manualReview` helper in `steps.go`, which also checks the payload type:
+
+```go
+func MutualTlsReview(payloadData any) (result gemara.Result, message string, confidence gemara.ConfidenceLevel) {
+	return manualReview(payloadData, "The storage account has no setting the plugin can read that requires client certificates; confirm how mutual TLS is enforced for connections to the account")
+}
+```
+
+If you add, remove or automate a check, also update the controls tables in `README.md` and the list of manual checks in `docs/running-evaluations.md`.
+
 ### Adding a New Assessment Step
 
 1. **Write the step function** in `evaluation_plans/ccc/data/steps.go`
@@ -110,6 +129,16 @@ The function should:
 3. **Register the step** in `evaluation_plans/evaluation_plans.go` under the appropriate assessment ID
 4. **Run tests**: `go test ./...`
 5. **Run lint**: `golangci-lint run ./...`
+
+### Updating the Embedded Catalogs
+
+`data/catalogs/` holds two files from the [FINOS Common Cloud Controls releases](https://github.com/finos/common-cloud-controls/releases): the Object Storage catalog and the Core catalog it imports. Each is the unchanged `controls.yaml` of a release.
+
+1. **Update both files together**, from the same version: `storage/object/<version>` as `CCC.ObjStor.yaml` and `core/core/<version>` as `CCC.Core.yaml`. The Object Storage catalog imports controls from that Core version.
+2. **Run `go test ./evaluation_plans/`**. `TestPlanCoversCatalog` fails for every requirement, including the imported Core ones, that has no entry in the plan, and for every entry that matches no requirement.
+3. **Add, change or remove entries** in `evaluation_plans/evaluation_plans.go` until it passes. Compare the requirement texts too: a changed text can need a different step, and the test does not notice that.
+4. **Check the catalog id.** If `metadata.id` changed, update it in `main.go`, in the test, and in every config example.
+5. **Update the docs**: the catalog version and tables in `README.md`, and the counts and manual checks in `docs/running-evaluations.md`.
 
 ### Adding a New Azure Data Source
 
@@ -158,7 +187,7 @@ See [TESTING.md](TESTING.md) for the full testing strategy document. Key points:
 
 6. **CI checks** will run automatically:
    - Build
-   - Tests with coverage threshold (currently 26%)
+   - Tests with coverage threshold (currently 70%)
    - Linting via golangci-lint
 
 7. **Code review**: A member of `@revanite-io/coders` will review your PR.
